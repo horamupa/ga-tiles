@@ -33,6 +33,7 @@ def _without(*missing: str) -> tuple[str, ...]:
     return tuple(layer for layer in CLOUD_LAYERS if layer not in missing)
 
 
+ICON_LAYERS = _without("cloudBase", "cloudTops", "visibility", "fog", "thermals")
 GFS = Model("gfs", "GFS", 25, GLOBE, 3, CLOUD_LAYERS, GLOBAL_STEPS, "gfs")
 FRANCE = (37.5, -12, 51.5, 8.5)
 OLD_WORLD = (-90, -30, 90, 190)  # Europe, Africa, Asia and Oceania: from the mid-Atlantic to 170°W
@@ -66,24 +67,21 @@ MODELS = [
         "meteofrance_arome_france0025", home=FRANCE,
     ),
     Model(
-        "iconD2", "ICON-D2", 2.2, (43.18, -3.94, 58.08, 20.34), 7, _without("cloudBase", "cloudTops", "thermals"),
-        REGIONAL_STEPS, "dwd_icon_d2",
+        "iconD2", "ICON-D2", 2.2, (43.18, -3.94, 58.08, 20.34), 7, ICON_LAYERS, REGIONAL_STEPS, "dwd_icon_d2_native",
     ),
     Model(
         "aladin", "ALADIN", 2.3, (38.59, -4.65, 57.21, 34.33), 7, _without("cloudBase", "cloudTops", "thermals"),
         REGIONAL_STEPS, "chmi_aladin_central_europe_2km",
     ),
     Model(
-        "iconEu", "ICON-EU", 7, (29.5, -23.5, 70.5, 62.5), 5, _without("cloudBase", "cloudTops", "thermals"),
-        REGIONAL_STEPS, "dwd_icon_eu",
+        "iconEu", "ICON-EU", 7, (29.5, -23.5, 70.5, 62.5), 5, ICON_LAYERS, REGIONAL_STEPS, "dwd_icon_eu_native",
     ),
     Model(
         "ecmwf", "ECMWF", 9, GLOBE, 5, _without("cloudBase", "cloudTops"), GLOBAL_STEPS, "ecmwf_ifs",
         home=OLD_WORLD,
     ),
     Model(
-        "icon", "ICON", 13, GLOBE, 4, _without("cloudBase", "cloudTops", "visibility", "fog", "thermals"),
-        GLOBAL_STEPS, "dwd_icon", home=OLD_WORLD,
+        "icon", "ICON", 13, GLOBE, 4, ICON_LAYERS, GLOBAL_STEPS, "dwd_icon_global_native", home=OLD_WORLD,
     ),
     GFS,
 ]

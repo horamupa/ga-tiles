@@ -53,7 +53,7 @@ def test_models_json_lists_the_models_the_site_holds(tmp_path):
     assert [m["id"] for m in listed] == ["rrfs", "ukv", "iconD2", "ecmwf", "gfs"]  # registry order
     assert listed[2] == {  # no home: the whole bbox
         "id": "iconD2", "title": "ICON-D2", "km": 2.2, "bbox": [43.18, -3.94, 58.08, 20.34], "zoom": 7,
-        "layers": ["clouds", "lowClouds", "mediumClouds", "highClouds", "visibility", "fog", "cape"],
+        "layers": ["clouds", "lowClouds", "mediumClouds", "highClouds", "cape"],
     }
     assert [m.get("home") for m in listed] == [None, [49, -11, 61, 2.5], None, [-90, -30, 90, 190], None]
     assert BY_ID["arome"].home == BY_ID["aromeHd"].home == (37.5, -12, 51.5, 8.5)
@@ -116,9 +116,9 @@ def test_negative_cape_is_no_data():
 def test_aladin_visibility_from_its_cap_is_unlimited():
     metres = [7_399, 7_400, 7_480]
     aladin = sky_channels(BY_ID["aladin"], {"visibility": np.array([metres], np.float32)})["base"][1][0]
-    icon_d2 = sky_channels(BY_ID["iconD2"], {"visibility": np.array([metres], np.float32)})["base"][1][0]
+    ecmwf = sky_channels(BY_ID["ecmwf"], {"visibility": np.array([metres], np.float32)})["base"][1][0]
     np.testing.assert_allclose(aladin, [7_399 / 1609.344, 10, 10], rtol=1e-6)
-    np.testing.assert_allclose(icon_d2, np.array(metres) / 1609.344, rtol=1e-6)
+    np.testing.assert_allclose(ecmwf, np.array(metres) / 1609.344, rtol=1e-6)
 
 
 def fake_read(fail_hours=(), south=45.0, west=0.0, shape=(181, 181)):

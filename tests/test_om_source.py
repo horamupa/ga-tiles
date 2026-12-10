@@ -181,11 +181,73 @@ def test_read_downloads_only_the_requested_variable(tmp_path, monkeypatch):
     assert doubled.values["height"][row, column] == pytest.approx(200, abs=0.2)  # changed on the source grid
 
 
+NATIVE_WKT = (
+    'GEOGCRS["ICON Native Grid", DATUM["Sphere", ELLIPSOID["Sphere",6371229,0]], CS[ellipsoidal,2],'
+    ' AXIS["latitude",north], AXIS["longitude",east], ANGLEUNIT["degree",0.0174532925199433]]'
+)
+
+
+def sphere_cells(count):
+    """Evenly spread points of the whole sphere (Fibonacci lattice), in an order that says nothing of their place."""
+    i = np.arange(count)
+    lat = np.degrees(np.arcsin(1 - (2 * i + 1) / count))
+    lon = (i * 180 * (3 - 5**0.5)) % 360 - 180
+    shuffled = np.random.default_rng(0).permutation(count)
+    return lat[shuffled], lon[shuffled]
+
+
+def unit_vectors(lat, lon):
+    lat, lon = np.radians(lat), np.radians(lon)
+    return np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
+
+
+def test_native_global_grid_has_no_seam_and_no_hole_at_the_poles(monkeypatch):
+    lat, lon = sphere_cells(40_000)  # ~1° apart, as the nodes of zoom 1
+    monkeypatch.setattr(om_source, "cell_coordinates", lambda model: (lat, lon))
+    grid = grid_map(NATIVE_WKT, (1, lat.size), 1, "global")
+    assert (grid.south, grid.west, grid.shape) == (-90, -180, (181, 361))
+    la, lo = nodes(grid, 1)
+    for source, expected in zip(unit_vectors(lat, lon), unit_vectors(la, lo)):  # smooth over 0°, 180° and the poles
+        np.testing.assert_allclose(regrid(source[None].astype(np.float32), grid), expected, atol=0.012)  # 0.7°
+
+
+def test_native_grid_weighs_the_nearest_cells_most(monkeypatch):
+    lat, lon = sphere_cells(40_000)
+    monkeypatch.setattr(om_source, "cell_coordinates", lambda model: (lat, lon))
+    grid = grid_map(NATIVE_WKT, (1, lat.size), 1, "nearest")
+    la, lo = nodes(grid, 1)
+    sample = np.arange(0, la.size, 97)
+    near = unit_vectors(la.ravel()[sample], lo.ravel()[sample]).T @ unit_vectors(lat, lon)
+    heaviest = grid.index[grid.weight.argmax(axis=0), np.arange(la.size)][sample]
+    assert (heaviest == near.argmax(axis=1)).mean() > 0.999
+
+
+def test_native_regional_grid_is_nan_outside_its_cells(monkeypatch):
+    lat, lon = sphere_cells(1_000_000)  # ~0.2° apart
+    cells = (lat > 43) & (lat < 58) & (lon > -4) & (lon < 20)
+    lat, lon = lat[cells], lon[cells]
+    monkeypatch.setattr(om_source, "cell_coordinates", lambda model: (lat, lon))
+    grid = grid_map(NATIVE_WKT, (1, lat.size), 4, "regional")
+    out = regrid((2 * lat + 3 * lon)[None].astype(np.float32), grid)
+    la, lo = nodes(grid, 4)
+    inside = (la > 43.3) & (la < 57.7) & (lo > -3.5) & (lo < 19.5)
+    outside = (la < 42.6) | (la > 58.4) | (lo < -4.8) | (lo > 20.8)
+    assert inside.sum() > 1000 and outside.sum() > 1000
+    np.testing.assert_allclose(out[inside], (2 * la + 3 * lo)[inside], atol=0.6)
+    assert np.isnan(out[outside]).all()
+
+
+def test_native_grid_rejects_wrong_cell_count(monkeypatch):
+    monkeypatch.setattr(om_source, "cell_coordinates", lambda model: sphere_cells(1_000))
+    with pytest.raises(ValueError):
+        grid_map(NATIVE_WKT, (1, 999), 1, "mismatch")
+
+
 @pytest.mark.skipif(not os.environ.get("OM_NETWORK"), reason="network: set OM_NETWORK=1")
 def test_latest_icon_d2_frame_from_bucket():
-    run = latest_run("dwd_icon_d2", hours=(0, 6, 12, 18))
+    run = latest_run("dwd_icon_d2_native", hours=(0, 6, 12, 18))
     assert run.time.hour in (0, 6, 12, 18) and len(run.valid_times) == 49
-    fields = read("dwd_icon_d2", run.time, run.valid_times[6], ["cloud_cover"], zoom=7)
+    fields = read("dwd_icon_d2_native", run.time, run.valid_times[6], ["cloud_cover"], zoom=7)
     cover = fields.values["cloud_cover"]
     assert fields.units == {"cloud_cover": "%"}
     assert 0.2 < np.isnan(cover).mean() < 0.6 and 0 <= np.nanmin(cover) and np.nanmax(cover) <= 100.01

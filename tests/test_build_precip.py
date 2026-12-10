@@ -58,7 +58,7 @@ def test_window_sums_over_the_hours_after_the_start(tmp_path):
     start = datetime(2026, 11, 12, 10, tzinfo=timezone.utc)
     assert result == (RUN, start, ["12h", "24h", "48h"], 3 * 4, 48 * 1000)  # a tile at each of zooms 0…3
     assert sorted(valid for _, valid, _, _ in calls) == [start + timedelta(hours=h) for h in range(1, 49)]
-    assert calls[0][0] == "dwd_icon_d2" and calls[0][2:] == (("precipitation",), 3)
+    assert calls[0][0] == "dwd_icon_d2_native" and calls[0][2:] == (("precipitation",), 3)
     frame = tmp_path / "precip/v1/iconD2/2026111206/2026111210"
     # 46…56°N, 1…11°E (half a node more around) at zoom 3 is in tile x 4, y 2.
     assert colours(frame / "12h/3/4/2.png") == {COLOUR[1]}

@@ -6,8 +6,9 @@ the requested variables are downloaded, through HTTP range requests.
 Tile grid at zoom z: nodes every `2^(1−z)°`, tiles of 180 × 180 cells counted
 from 90°S / 180°W, row 0 southernmost, column 0 westernmost.
 
-Regridding is bilinear on all source grid kinds (regular latitude/longitude,
-projected, rotated latitude/longitude, ECMWF reduced Gaussian). It is meant for each model's own maximum zoom,
+Regridding is bilinear on the source grids with rows (regular latitude/longitude,
+projected, rotated latitude/longitude, ECMWF reduced Gaussian) and blends the four nearest cells of ICON's
+triangles. It is meant for each model's own maximum zoom,
 where the source is as fine as the target or up to ~1.7× finer; coarser zooms are
 aggregated from that array by the tile builder.
 """
@@ -28,6 +29,7 @@ from omfiles import OmFileReader
 from pyproj import CRS, Transformer
 
 BUCKET = "https://openmeteo.s3.amazonaws.com/data_spatial"
+COORDINATES = "https://openmeteo.s3.amazonaws.com/data/{}/static/coordinates.om"  # ICON's cells, in the files' order
 TAIL = 262_144  # metadata and lookup tables sit at the end of a file
 READ_AHEAD = 131_072  # first range request of a variable; doubles while reads stay sequential
 _GRID_LOCK = threading.Lock()
@@ -95,13 +97,13 @@ def read(
         prepare(source)
     for name, data in source.items():
         with _GRID_LOCK:  # one index map per grid, not one per thread: ECMWF's at zoom 5 takes gigabytes to build
-            grid = grid_map(crs_wkt, data.shape, zoom)
+            grid = grid_map(crs_wkt, data.shape, zoom, model)
         values[name] = regrid(data, grid)
     return Fields(grid.south, grid.west, values, units, file.downloaded)
 
 
 def regrid(data: np.ndarray, grid: GridMap) -> np.ndarray:
-    """Bilinear. A source +inf means "none" (UKV: no cloud base) and is not blended: a node takes the weighted mean of
+    """Weighted mean of each node's corners. A source +inf means "none" (UKV: no cloud base) and is not blended: a node takes the weighted mean of
     its finite corners, and +inf only where all four corners are +inf."""
     corners = data.reshape(-1)[grid.index]
     if not np.isposinf(data).any():
@@ -115,12 +117,17 @@ def regrid(data: np.ndarray, grid: GridMap) -> np.ndarray:
 
 
 @lru_cache(maxsize=4)
-def grid_map(crs_wkt: str, shape: tuple[int, int], zoom: int) -> GridMap:
-    """Bilinear index map from a source grid to the tile-aligned window around its domain."""
+def grid_map(crs_wkt: str, shape: tuple[int, int], zoom: int, model: str = "") -> GridMap:
+    """Index map from a source grid to the tile-aligned window around its domain. ICON's native grids share one WKT that
+    says nothing of their cells: those are looked up by `model`."""
     step = 2.0 ** (1 - zoom)
     side = 180 * step
     gaussian = "Gaussian" in crs_wkt
-    south, north, west, east = (-90, 90, -180, 180) if gaussian else _extent(crs_wkt, shape)
+    cells = cell_coordinates(model) if "ICON Native Grid" in crs_wkt else None
+    if cells:
+        south, north, west, east = cells[0].min(), cells[0].max(), cells[1].min(), cells[1].max()
+    else:
+        south, north, west, east = (-90, 90, -180, 180) if gaussian else _extent(crs_wkt, shape)
     row0 = max(0, math.floor((south + 90) / side))
     row1 = min(round(1 / step), math.ceil((north + 90) / side))
     col0 = max(0, math.floor((west + 180) / side))
@@ -129,7 +136,9 @@ def grid_map(crs_wkt: str, shape: tuple[int, int], zoom: int) -> GridMap:
     rows, columns = (row1 - row0) * 180 + 1, (col1 - col0) * 180 + 1
     lat, lon = np.meshgrid(south + step * np.arange(rows), west + step * np.arange(columns), indexing="ij")
     lat, lon = lat.reshape(-1), lon.reshape(-1)
-    if gaussian:
+    if cells:
+        index, weight = _nearest_cells(*cells, shape[-1], lat, lon)
+    elif gaussian:
         index, weight = _gaussian(crs_wkt, shape[-1], lat, lon)
     else:
         index, weight = _bilinear(*_fractional(crs_wkt, shape, lat, lon), shape)
@@ -229,6 +238,56 @@ def _gaussian(crs_wkt: str, count: int, lat: np.ndarray, lon: np.ndarray):
         index += [first[y] + x0 % per_line[y], first[y] + (x0 + 1) % per_line[y]]
         weight += [w * (1 - wx), w * wx]
     return np.stack(index), np.stack(weight)
+
+
+def cell_coordinates(model: str) -> tuple[np.ndarray, np.ndarray]:
+    """Latitude and longitude (−180…180) of every cell centre of a native ICON grid."""
+    url = COORDINATES.format(model)
+    root = OmFileReader.from_fsspec(_RangeFile(url), url)
+    return tuple(root.get_child_by_name(name)[...].reshape(-1).astype(np.float64) for name in ("lat", "lon"))
+
+
+def _nearest_cells(cell_lat: np.ndarray, cell_lon: np.ndarray, count: int, lat: np.ndarray, lon: np.ndarray):
+    """The four nearest cell centres of each node, weighted by 1 / distance².
+
+    Cells are sorted into latitude bands one cell spacing high and by longitude within a band; a node's candidates are
+    the two cells on either side of it in its own band and the bands above and below."""
+    if cell_lat.size != count:
+        raise ValueError(f"the grid has {cell_lat.size} cells, the file has {count}")
+    lat0, lon0 = np.median(cell_lat), np.median(cell_lon)
+    near = (np.abs(cell_lat - lat0) < 3) & (np.abs(cell_lon - lon0) < 3)
+    spacing = math.sqrt(36 * math.cos(math.radians(lat0)) / near.sum())  # degrees: the side of a square of a cell's area
+
+    band = np.floor((cell_lat + 90) / spacing).astype(np.int64)
+    key = band * 720 + cell_lon
+    order = np.argsort(key)
+    key, cells = key[order], _unit_vectors(cell_lat[order], cell_lon[order])
+    per_band = np.bincount(band, minlength=math.ceil(180 / spacing) + 2)
+    first = np.cumsum(per_band) - per_band
+
+    nodes = _unit_vectors(lat, lon)
+    node_band = np.floor((lat + 90) / spacing).astype(np.int64)
+    index, distance = [], []  # distance: squared chord, radians²
+    for y in (node_band - 1, node_band, node_band + 1):
+        y = np.clip(y, 0, per_band.size - 1)
+        rank = np.searchsorted(key, y * 720 + lon) - first[y]
+        for k in (-2, -1, 0, 1):  # a band closes around the globe; an empty one gives a cell elsewhere, too far to count
+            x = np.minimum(first[y] + (rank + k) % np.maximum(per_band[y], 1), count - 1)
+            index.append(x.astype(np.int32))
+            distance.append((2 - 2 * (cells[:, x] * nodes).sum(axis=0)).astype(np.float32))
+    index, distance = np.stack(index), np.stack(distance)
+    nearest = np.argpartition(distance, 3, axis=0)[:4]
+    index, distance = np.take_along_axis(index, nearest, 0), np.take_along_axis(distance, nearest, 0)
+    weight = 1 / np.maximum(distance, 1e-12)
+    weight /= weight.sum(axis=0)
+    # No point of the domain is further from its cell's centre than ~1.05 spacings (a corner of a distorted triangle).
+    weight[:, distance.min(axis=0) > math.radians(1.25 * spacing) ** 2] = np.nan
+    return order[index], weight
+
+
+def _unit_vectors(lat: np.ndarray, lon: np.ndarray) -> np.ndarray:
+    lat, lon = np.radians(lat), np.radians(lon)
+    return np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
 
 
 class _RangeFile:
