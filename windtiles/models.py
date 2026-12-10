@@ -2,6 +2,7 @@
 
 import json
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import NamedTuple
 
@@ -87,11 +88,24 @@ MODELS = [
 ]
 
 
-def models_json(site: Path) -> str:
+# An older run means the model stopped coming: the lists leave it out and the app takes the next one. A live model stays
+# under it: MSM, with a run every 12 h, reaches about 29 h when GitHub skips builds.
+MAX_RUN_AGE = timedelta(hours=36)
+
+
+def is_live(manifest: Path, now: datetime | None = None) -> bool:
+    """The manifest is there and its run is at most `MAX_RUN_AGE` old."""
+    if not manifest.exists():
+        return False
+    run = datetime.fromisoformat(json.loads(manifest.read_text())["run"])
+    return (now or datetime.now(timezone.utc)) - run <= MAX_RUN_AGE
+
+
+def models_json(site: Path, now: datetime | None = None) -> str:
     """What the app reads, in registry order: id, title, km, bbox, zoom, layers and the home, if any, of every model
-    whose manifest is in `site`: the list follows what the site holds, so a GFS-only build lists GFS alone."""
+    whose manifest is in `site` and live: the list follows what the site holds, so a GFS-only build lists GFS alone."""
     keys = ("id", "title", "km", "bbox", "zoom", "layers", "home")
-    present = [model for model in MODELS if (site / f"sky/v1/{model.id}/manifest.json").exists()]
+    present = [model for model in MODELS if is_live(site / f"sky/v1/{model.id}/manifest.json", now)]
     return json.dumps([{key: value for key in keys if (value := getattr(model, key)) is not None} for model in present])
 
 

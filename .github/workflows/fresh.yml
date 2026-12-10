@@ -21,3 +21,14 @@ jobs:
             echo "::error::GA tiles are $hours h old: check the Tiles runs and the ga-tiles-trigger Worker"
             exit 1
           fi
+      # models.json leaves out a model whose run is over 36 hours old (windtiles/models.py): its source is gone or broken.
+      - name: Check the models on the site
+        if: ${{ !cancelled() }}
+        run: |
+          ids=$(curl -fsS https://ga-tiles.aviationweather.pro/sky/v1/models.json | jq -r '.[].id')
+          count=$(wc -w <<< "$ids")
+          echo "The site lists $count models:" $ids
+          if [ "$count" -lt 12 ]; then
+            echo "::error::A sky model dropped out, the site lists only:" $ids
+            exit 1
+          fi

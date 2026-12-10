@@ -4,7 +4,7 @@ import io
 import json
 import numpy as np
 from PIL import Image
-from windtiles import build as build_module, source
+from windtiles import build as build_module, models, source
 from windtiles.build import (
     HAZARD_LEVELS, MANIFEST_URL, NEIGHBORS, STEPS, build, build_sky, decide, frames, hazard_fields, level_fields, main,
     sky_fields,
@@ -262,7 +262,8 @@ def test_cloud_top_is_the_highest_cloudy_level_above_ground():
     assert np.isnan(top[0, 0])
     assert np.isclose(top[1, 1], 8400 / 0.3048) and np.allclose([top[2, 2], top[3, 3], top[4, 4]], 1800 / 0.3048)
 
-def test_sky_tiles_manifest_and_models(tmp_path):
+def test_sky_tiles_manifest_and_models(tmp_path, monkeypatch):
+    monkeypatch.setattr(models, "MAX_RUN_AGE", timedelta.max)
     count = build_sky(RUN, sky(fields()), tmp_path, steps=[6])
     assert count == 3 * 42
     for folder in ("base", "cloud", "sky"):

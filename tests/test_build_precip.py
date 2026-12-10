@@ -153,11 +153,12 @@ def test_index_lists_the_manifests_in_registry_order(tmp_path):
         (tmp_path / f"precip/v1/{model_id}/manifest.json").write_text(json.dumps(
             {"run": "2026-11-12T06:00Z", "start": "2026-11-12T10:00Z", "windows": ["12h", "24h"], "maxZoom": 7}
         ))
-    index = json.loads(index_json(tmp_path))
+    index = json.loads(index_json(tmp_path, NOW))
     assert index["legend"][0] == {"mm": 0.5, "color": "#A0D2FFBF"} and len(index["legend"]) == 11
     assert [entry["mm"] for entry in index["legend"]] == [mm for mm, _ in LEGEND]
     assert index["noData"] == "#8080804D" and list(index) == ["legend", "noData", "models"]
     assert [m["id"] for m in index["models"]] == ["ukv", "iconD2", "ecmwf"]  # registry order, no GFS
+    assert json.loads(index_json(tmp_path, NOW + timedelta(hours=36)))["models"] == []  # their runs stopped
     assert index["models"][1] == {
         "id": "iconD2", "title": "ICON-D2", "km": 2.2, "bbox": [43.18, -3.94, 58.08, 20.34], "maxZoom": 7,
         "run": "2026-11-12T06:00Z", "start": "2026-11-12T10:00Z", "windows": ["12h", "24h"],
@@ -167,13 +168,15 @@ def test_index_lists_the_manifests_in_registry_order(tmp_path):
     assert list(index["models"][0]) == ["id", "title", "km", "bbox", "home", "maxZoom", "run", "start", "windows"]
 
 
-def test_index_entry_of_the_cli(tmp_path, capsys):
+def test_index_entry_of_the_cli(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(models, "MAX_RUN_AGE", timedelta.max)
     (tmp_path / "precip/v1/msm").mkdir(parents=True)
     (tmp_path / "precip/v1/msm/manifest.json").write_text(
         '{"run": "2026-11-12T00:00Z", "start": "2026-11-12T10:00Z", "windows": ["12h"], "maxZoom": 5}'
     )
     assert main(["--index", str(tmp_path)]) == 0
-    assert capsys.readouterr().out == index_json(tmp_path) + "\n"
+    out = capsys.readouterr().out
+    assert out == index_json(tmp_path) + "\n" and '"id": "msm"' in out
 
 
 def test_main_writes_the_index_after_a_failed_model_and_leaves_other_families(tmp_path, monkeypatch, capsys):
@@ -190,6 +193,7 @@ def test_main_writes_the_index_after_a_failed_model_and_leaves_other_families(tm
         return RUN, RUN + timedelta(hours=4), ["12h", "24h"], 300, 5_000_000
 
     monkeypatch.setattr(build_precip, "build_model", build)
+    monkeypatch.setattr(models, "MAX_RUN_AGE", timedelta.max)
     assert main(["--out", str(tmp_path), "--models", "rrfs", "iconEu"]) == 1
     assert [m["id"] for m in json.loads((tmp_path / "precip/v1/index.json").read_text())["models"]] == ["iconEu"]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["precip", "sky"]

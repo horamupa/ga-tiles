@@ -63,8 +63,8 @@ upload() {
 
 # FAMILY/LIST from the family's manifests of every registry model in the bucket, printed by the rest of the arguments
 # given their directory. Every job writes it so. A manifest stays once there (until the lifecycle rule takes a model
-# dead for days), so two jobs that finish together write the same list; a model that appears for the first time can
-# miss the other job's list, and the next job adds it.
+# dead for days), and the lists leave out a run over 36 h old, so two jobs that finish together write the same list; a
+# model that appears for the first time can miss the other job's list, and the next job adds it.
 publish_list() {
   local family=$1 list=$2 bucket=$RUNNER_TEMP/bucket keys
   shift 2

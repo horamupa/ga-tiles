@@ -47,9 +47,9 @@ def test_models_json_lists_the_models_the_site_holds(tmp_path):
     assert json.loads(models.models_json(tmp_path)) == []
     for model_id in ("gfs", "iconD2", "ecmwf", "rrfs", "ukv"):
         (tmp_path / f"sky/v1/{model_id}").mkdir(parents=True)
-        (tmp_path / f"sky/v1/{model_id}/manifest.json").write_text("{}")
+        (tmp_path / f"sky/v1/{model_id}/manifest.json").write_text('{"run": "2026-11-10T12:00:00Z", "frames": []}')
     (tmp_path / "sky/v1/arome/2026111012").mkdir(parents=True)  # tiles without a manifest: not listed
-    listed = json.loads(models.models_json(tmp_path))
+    listed = json.loads(models.models_json(tmp_path, RUN + timedelta(hours=6)))
     assert [m["id"] for m in listed] == ["rrfs", "ukv", "iconD2", "ecmwf", "gfs"]  # registry order
     assert listed[2] == {  # no home: the whole bbox
         "id": "iconD2", "title": "ICON-D2", "km": 2.2, "bbox": [43.18, -3.94, 58.08, 20.34], "zoom": 7,
@@ -58,6 +58,20 @@ def test_models_json_lists_the_models_the_site_holds(tmp_path):
     assert [m.get("home") for m in listed] == [None, [49, -11, 61, 2.5], None, [-90, -30, 90, 190], None]
     assert BY_ID["arome"].home == BY_ID["aromeHd"].home == (37.5, -12, 51.5, 8.5)
     assert BY_ID["icon"].home == (-90, -30, 90, 190)
+
+
+def test_models_json_leaves_out_a_model_whose_runs_stopped(tmp_path):
+    for model_id, run_time in (("iconD2", "2026-11-09T00:00:00Z"), ("ecmwf", "2026-11-10T12:00:00Z")):
+        (tmp_path / f"sky/v1/{model_id}").mkdir(parents=True)
+        (tmp_path / f"sky/v1/{model_id}/manifest.json").write_text(json.dumps({"run": run_time, "frames": []}))
+    listed = lambda now: [m["id"] for m in json.loads(models.models_json(tmp_path, now))]
+    assert listed(RUN) == ["iconD2", "ecmwf"]  # 36 h old: still there
+    assert listed(RUN + timedelta(minutes=1)) == ["ecmwf"]
+
+
+def test_the_freshness_check_expects_every_model():
+    workflow = (Path(__file__).parents[1] / ".github/workflows/fresh.yml").read_text()
+    assert int(re.search(r'"\$count" -lt (\d+)', workflow).group(1)) == len(models.MODELS)
 
 
 def test_frames_of_global_and_regional_models():
@@ -206,13 +220,15 @@ def test_wrong_units_fail_the_frame(tmp_path):
 
 def test_main_writes_models_json_of_the_site_after_a_failed_model(tmp_path, monkeypatch, capsys):
     (tmp_path / "sky/v1/gfs").mkdir(parents=True)
-    (tmp_path / "sky/v1/gfs/manifest.json").write_text("{}")
+    manifest = '{"run": "2026-11-10T12:00:00Z", "frames": []}'
+    (tmp_path / "sky/v1/gfs/manifest.json").write_text(manifest)
+    monkeypatch.setattr(models, "MAX_RUN_AGE", timedelta.max)
 
     def build(model, out, workers, deployed):
         if model.id == "rrfs":
             raise RuntimeError("bucket down")
         (out / f"sky/v1/{model.id}").mkdir(parents=True)
-        (out / f"sky/v1/{model.id}/manifest.json").write_text("{}")
+        (out / f"sky/v1/{model.id}/manifest.json").write_text(manifest)
         return RUN, 48, 100, 5_000_000
 
     monkeypatch.setattr(build_models, "build_model", build)

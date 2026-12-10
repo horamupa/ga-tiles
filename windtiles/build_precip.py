@@ -98,15 +98,15 @@ def build_model(
     return run.time, start, windows, count, downloaded
 
 
-def index_json(site: Path) -> str:
+def index_json(site: Path, now: datetime | None = None) -> str:
     """What the app reads: the legend, the no-data colour, then, in registry order, every bucket model whose manifest
-    is in `site`: id, title, km, bbox and home (if any, never for a global model) from the registry, maxZoom, run,
-    start and windows from the manifest."""
+    is in `site` and live (`models.is_live`): id, title, km, bbox and home (if any, never for a global model) from the
+    registry, maxZoom, run, start and windows from the manifest."""
     legend = [{"mm": mm, "color": _hex(rgba)} for mm, rgba in mercator.LEGEND]
     listed = []
     for model in bucket_models():
         path = site / f"precip/v1/{model.id}/manifest.json"
-        if not path.exists():
+        if not models.is_live(path, now):
             continue
         manifest = json.loads(path.read_text())
         keys = ("id", "title", "km", "bbox", "home")
